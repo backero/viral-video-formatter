@@ -908,6 +908,15 @@ export default function Phase4() {
   ), [data.screenplay]);
 
   const [scenes, setScenes] = useState<EditableScene[]>(realScenes ?? INITIAL_SCENES);
+  // Keep an immediate source of truth for the editable live screenplay. React
+  // state updates are asynchronous, so this prevents a quick edit + re-run
+  // from sending the preceding render's script to the validator.
+  const scenesRef = useRef(scenes);
+  const validationRequestRef = useRef(0);
+  const commitScenes = useCallback((next: EditableScene[]) => {
+    scenesRef.current = next;
+    setScenes(next);
+  }, []);
   const baselineScenes = useRef(scenes);
   const [appliedChanges, setAppliedChanges] = useState<Record<number, AppliedChange[]>>({});
   const [fixHistory, setFixHistory] = useState<FixHistoryItem[]>([]);
@@ -917,8 +926,6 @@ export default function Phase4() {
   const [validatedSnapshot, setValidatedSnapshot] = useState<string | null>(null);
   const [latestFix, setLatestFix] = useState<string | null>(null);
   const needsValidation = validatedSnapshot !== JSON.stringify(scenes);
-  const workingSnapshotRef = useRef(JSON.stringify(scenes));
-  workingSnapshotRef.current = JSON.stringify(scenes);
   const toScreenplay = (working: EditableScene[]) => working.map(s => ({
     sceneNum: s.sceneNum, name: s.name, timingStart: s.timingStart, timingEnd: s.timingEnd, duration: s.duration,
     dialogue: s.dialogue, action: s.action,
@@ -946,9 +953,11 @@ export default function Phase4() {
   const [validatedReal, setValidatedReal] = useState(false);
 
   const runRealValidation = useCallback(() => {
-    // Always validate the visible working script, including applied fixes.
-    const scenesToValidate = scenes;
+    // Take the request from the current live editor, not a previous render.
+    const scenesToValidate = scenesRef.current;
     if (!scenesToValidate || scenesToValidate.length === 0) return;
+    const requestSnapshot = JSON.stringify(scenesToValidate);
+    const requestId = ++validationRequestRef.current;
 
     const API_BASE = import.meta.env.VITE_API_URL || '/api';
     setValidating(true);
@@ -975,7 +984,8 @@ export default function Phase4() {
         return res.json();
       })
       .then((json) => {
-        if (workingSnapshotRef.current !== JSON.stringify(scenesToValidate)) return;
+        // Never replace current validation with a response for an older script.
+        if (requestId !== validationRequestRef.current || JSON.stringify(scenesRef.current) !== requestSnapshot) return;
         const resultsById: Record<string, { result: CheckResult; evidence: string; suggestedFix: string; scenesAffected?: number[] }> =
           Object.fromEntries(json.results.map((r: any) => [r.id, r]));
         setChecks((prev) =>
@@ -992,10 +1002,11 @@ export default function Phase4() {
           )
         );
         setValidatedReal(true);
-        setValidatedSnapshot(JSON.stringify(scenesToValidate));
+        setValidatedSnapshot(requestSnapshot);
         setAppliedFixes([]);
       })
       .catch((err) => {
+        if (requestId !== validationRequestRef.current) return;
         console.error('validate-screenplay failed:', err);
         setValidationError(
           err.message?.includes('fetch')
@@ -1003,8 +1014,10 @@ export default function Phase4() {
             : `${err.message}. Showing validation for your screenplay.`
         );
       })
-      .finally(() => setValidating(false));
-  }, [scenes]);
+      .finally(() => {
+        if (requestId === validationRequestRef.current) setValidating(false);
+      });
+  }, []);
 
   const initialValidationStarted = useRef(false);
   useEffect(() => {
@@ -1071,7 +1084,7 @@ export default function Phase4() {
       all[change.sceneNum] = [...(all[change.sceneNum] || []), { checkId, field: change.field, before: change.before, after: change.after }];
       return all;
     }, {});
-    setScenes(next);
+    commitScenes(next);
     setAppliedChanges(previous => {
       const updated = { ...previous };
       Object.entries(changesByScene).forEach(([sceneNum, changes]) => { updated[Number(sceneNum)] = [...(updated[Number(sceneNum)] || []), ...changes]; });
@@ -1084,7 +1097,7 @@ export default function Phase4() {
     setValidatedSnapshot(JSON.stringify(next));
     setChecks(previous => previous.map(item => item.id === checkId ? { ...item, result: 'PASS', evidence: `${option.label} rewrite applied directly to Scene ${option.changes.map(change => change.sceneNum).join(', ')}.`, suggestedFix: undefined, overridden: false } : item));
     setLatestFix(`${option.label} rewrite applied. The final screenplay and Phase 5 output are updated.`);
-  }, [checks, scenes]);
+  }, [checks, scenes, commitScenes]);
 
   /* ═══════ APPLY FIX HANDLER ═══════ */
   const handleApplyFix = useCallback((checkId: string) => {
@@ -1142,7 +1155,7 @@ export default function Phase4() {
     const changeHistory = Object.entries(changesByScene).flatMap(([sceneNum, changes]) =>
       changes.map(change => ({ ...change, sceneNum: Number(sceneNum) }))
     );
-    setScenes(next);
+    commitScenes(next);
     setAppliedChanges(previous => {
       const updated = { ...previous };
       Object.entries(changesByScene).forEach(([sceneNum, changes]) => {
@@ -1172,7 +1185,7 @@ export default function Phase4() {
       overridden: false,
     } : item));
     setLatestFix(`${checkId} fixed immediately in scenes ${affected.map(s => s.sceneNum).join(', ')}. The working screenplay is updated.`);
-  }, [checks, scenes]);
+  }, [checks, scenes, commitScenes]);
 
   const handleUndoFix = useCallback((checkId: string) => {
     const historyIndex = [...fixHistory].map(item => item.checkId).lastIndexOf(checkId);
@@ -1204,7 +1217,7 @@ export default function Phase4() {
       });
       return all;
     }, {});
-    setScenes(next);
+    commitScenes(next);
     setFixHistory(remaining);
     setAppliedChanges(historyByScene);
     setAppliedFixes(previous => previous.filter(id => id !== checkId));
@@ -1218,7 +1231,7 @@ export default function Phase4() {
     const firstScene = removed.changes[0]?.sceneNum;
     if (firstScene) setFocusedChangeScene(firstScene);
     setLatestFix(`${checkId} was undone. The prior screenplay values have been restored.`);
-  }, [fixHistory, scenes]);
+  }, [fixHistory, scenes, commitScenes]);
 
   /* ═══════ RE-VALIDATE HANDLER ═══════ */
   const handleReValidate = useCallback(() => {
@@ -1925,7 +1938,10 @@ export default function Phase4() {
                   )}
                   {changedFields.length > 0 && <p className={cn('px-3 py-2 text-xs text-success bg-success/10', sceneChanges.length > 0 ? '' : 'rounded-t-xl')}>Updated fields are outlined in green.</p>}
                   <SceneEditorCard scene={scene} highlightedFields={new Set(sceneChanges.map(change => change.field))} onChange={(field, value) => {
-                    setScenes(prev => prev.map(s => s.sceneNum === scene.sceneNum ? { ...s, [field]: value } : s));
+                    // Write through immediately so Re-Run Validation always
+                    // receives this exact live edit, even when clicked quickly.
+                    const next = scenesRef.current.map(s => s.sceneNum === scene.sceneNum ? { ...s, [field]: value } : s);
+                    commitScenes(next);
                     setRoles({ ...INITIAL_ROLES });
                   }} />
                 </div>
