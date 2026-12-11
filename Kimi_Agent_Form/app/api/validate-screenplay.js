@@ -145,6 +145,25 @@ function chunkArray(arr, size) {
 // Smaller batches = less output per completion = lower truncation risk.
 const CHECK_CHUNKS = chunkArray(CHECKS, 10);
 
+// Matches the browser fingerprint so a validation response can be tied to the
+// exact live-script payload that created it.
+const VALIDATION_FIELDS = [
+  'sceneNum', 'name', 'timingStart', 'timingEnd', 'dialogue', 'action', 'visual', 'audio',
+  'cameraShot', 'cameraAngle', 'cameraMovement', 'actorExpression', 'actorEnergy', 'actorPace', 'editMarkers',
+];
+
+function screenplayFingerprint(scenes) {
+  const source = scenes
+    .map((scene) => VALIDATION_FIELDS.map((field) => String(scene[field] ?? '')).join('\u241f'))
+    .join('\u241e');
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `VF-${(hash >>> 0).toString(36).toUpperCase()}`;
+}
+
 async function validateChunk({ apiKey, screenplayText, chunk, languageName, outputFormat, isThanglish }) {
   const checksText = chunk.map((c) => `${c.id} - ${c.name}: ${c.desc}`).join('\n');
 
@@ -224,6 +243,15 @@ Return exactly ${chunk.length} objects, one per check ID listed above, in the sa
     throw new Error('Invalid validation response structure');
   }
 
+  const expectedIds = new Set(chunk.map((check) => check.id));
+  const returnedIds = new Set(parsed.results.map((result) => result?.id));
+  const hasValidVerdicts = parsed.results.every((result) =>
+    result && expectedIds.has(result.id) && ['PASS', 'FAIL', 'N/A'].includes(result.result)
+  );
+  if (returnedIds.size !== expectedIds.size || [...expectedIds].some((id) => !returnedIds.has(id)) || !hasValidVerdicts) {
+    throw new Error(`Incomplete validation response for checks [${chunk.map((check) => check.id).join(', ')}]`);
+  }
+
   return parsed.results;
 }
 
@@ -233,7 +261,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Invalid request method. Use POST.' });
   }
 
-  const { scenes } = req.body;
+  const { scenes, clientScriptFingerprint } = req.body;
 
   if (!scenes || !Array.isArray(scenes) || scenes.length === 0) {
     return res.status(400).json({ error: 'No scenes to validate. Generate screenplay in Phase 3 first.' });
@@ -241,6 +269,11 @@ export default async function handler(req, res) {
 
   if (scenes.length < 5) {
     return res.status(400).json({ error: `Only ${scenes.length}/5 scenes provided. Screenplay must have all 5 scenes.` });
+  }
+
+  const sourceFingerprint = screenplayFingerprint(scenes);
+  if (clientScriptFingerprint && clientScriptFingerprint !== sourceFingerprint) {
+    return res.status(400).json({ error: 'Live script changed before validation could start. Please re-run validation.' });
   }
 
   try {
@@ -306,6 +339,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       success: true,
       results: finalResults,
+      sourceFingerprint,
       message: 'Screenplay validated successfully',
       stats: {
         totalScenes: scenes.length,

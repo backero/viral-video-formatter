@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -103,6 +103,28 @@ const FIELD_LABELS: Partial<Record<keyof EditableScene, string>> = {
 };
 
 type EditMarker = { time?: string; event?: string };
+
+// This is deliberately deterministic rather than cryptographic: it gives the
+// UI and API a shared, readable identity for the exact screenplay submission.
+const VALIDATION_FIELDS = [
+  'sceneNum', 'name', 'timingStart', 'timingEnd', 'dialogue', 'action', 'visual', 'audio',
+  'cameraShot', 'cameraAngle', 'cameraMovement', 'actorExpression', 'actorEnergy', 'actorPace', 'editMarkers',
+] as const;
+
+function screenplayFingerprint(scenes: object[]) {
+  const source = scenes
+    .map(scene => {
+      const values = scene as Record<string, unknown>;
+      return VALIDATION_FIELDS.map(field => String(values[field] ?? '')).join('\u241f');
+    })
+    .join('\u241e');
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `VF-${(hash >>> 0).toString(36).toUpperCase()}`;
+}
 
 function parseEditMarkers(value: unknown): EditMarker[] | null {
   try {
@@ -913,8 +935,10 @@ export default function Phase4() {
   // from sending the preceding render's script to the validator.
   const scenesRef = useRef(scenes);
   const validationRequestRef = useRef(0);
+  const scriptRevisionRef = useRef(1);
   const commitScenes = useCallback((next: EditableScene[]) => {
     scenesRef.current = next;
+    scriptRevisionRef.current += 1;
     setScenes(next);
   }, []);
   const baselineScenes = useRef(scenes);
@@ -925,7 +949,6 @@ export default function Phase4() {
   const [showCompare, setShowCompare] = useState(false);
   const [validatedSnapshot, setValidatedSnapshot] = useState<string | null>(null);
   const [latestFix, setLatestFix] = useState<string | null>(null);
-  const needsValidation = validatedSnapshot !== JSON.stringify(scenes);
   const toScreenplay = (working: EditableScene[]) => working.map(s => ({
     sceneNum: s.sceneNum, name: s.name, timingStart: s.timingStart, timingEnd: s.timingEnd, duration: s.duration,
     dialogue: s.dialogue, action: s.action,
@@ -951,29 +974,66 @@ export default function Phase4() {
   const [validating, setValidating] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [validatedReal, setValidatedReal] = useState(false);
+  const [validationInfo, setValidationInfo] = useState<{ revision: number; fingerprint: string } | null>(null);
+  const [roles, setRoles] = useState<Record<string, RoleApproval>>({ ...INITIAL_ROLES });
+
+  // Any screenplay mutation invalidates both the evidence and approvals that
+  // belonged to the previous revision. They must never be actionable for text
+  // that the validator has not yet reviewed.
+  useLayoutEffect(() => {
+    if (validatedSnapshot === JSON.stringify(scenes)) return;
+    setValidatedReal(false);
+    setValidationInfo(null);
+    setValidationError(null);
+    setAppliedFixes([]);
+    setRoles({ ...INITIAL_ROLES });
+    setChecks(previous => previous.map(check => ({
+      ...check,
+      result: 'N/A' as CheckResult,
+      evidence: 'Waiting for validation of the current live-script revision.',
+      suggestedFix: '',
+      scenesAffected: [],
+      overridden: false,
+    })));
+  }, [scenes, validatedSnapshot]);
 
   const runRealValidation = useCallback(() => {
     // Take the request from the current live editor, not a previous render.
     const scenesToValidate = scenesRef.current;
     if (!scenesToValidate || scenesToValidate.length === 0) return;
+    const validationScenes = scenesToValidate.map(s => ({
+      sceneNum: s.sceneNum, name: s.name, timingStart: s.timingStart, timingEnd: s.timingEnd,
+      dialogue: s.dialogue, action: s.action, visual: s.visual, audio: s.audio,
+      cameraShot: s.cameraShot, cameraAngle: s.cameraAngle, cameraMovement: s.cameraMovement,
+      actorExpression: s.actorExpression, actorEnergy: s.actorEnergy, actorPace: s.actorPace,
+      editMarkers: s.editMarkers,
+    }));
     const requestSnapshot = JSON.stringify(scenesToValidate);
     const requestId = ++validationRequestRef.current;
+    const requestRevision = scriptRevisionRef.current;
+    const requestFingerprint = screenplayFingerprint(validationScenes);
 
     const API_BASE = import.meta.env.VITE_API_URL || '/api';
     setValidating(true);
     setValidationError(null);
+    setValidatedReal(false);
+    setValidationInfo(null);
+    // Do not leave a previous script's verdict visible while a new live-script
+    // request is running (or when that request subsequently fails).
+    setChecks(prev => prev.map(check => ({
+      ...check,
+      result: 'N/A' as CheckResult,
+      evidence: 'Waiting for validation of the current live-script revision.',
+      suggestedFix: '',
+      scenesAffected: [],
+    })));
 
     fetch(`${API_BASE}/validate-screenplay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        scenes: scenesToValidate.map(s => ({
-          sceneNum: s.sceneNum, name: s.name, timingStart: s.timingStart, timingEnd: s.timingEnd,
-          dialogue: s.dialogue, action: s.action, visual: s.visual, audio: s.audio,
-          cameraShot: s.cameraShot, cameraAngle: s.cameraAngle, cameraMovement: s.cameraMovement,
-          actorExpression: s.actorExpression, actorEnergy: s.actorEnergy, actorPace: s.actorPace,
-          editMarkers: s.editMarkers,
-        })),
+        scenes: validationScenes,
+        clientScriptFingerprint: requestFingerprint,
       }),
     })
       .then(async (res) => {
@@ -986,8 +1046,27 @@ export default function Phase4() {
       .then((json) => {
         // Never replace current validation with a response for an older script.
         if (requestId !== validationRequestRef.current || JSON.stringify(scenesRef.current) !== requestSnapshot) return;
+        if (json.sourceFingerprint !== requestFingerprint) {
+          throw new Error('Validation response did not match the live script that was submitted');
+        }
+        if (!Array.isArray(json.results)) {
+          throw new Error('Validator returned no check results for the live script');
+        }
+        const expectedCheckIds = new Set(INITIAL_CHECKS.map(check => check.id));
+        const returnedChecks = new Map<string, any>();
+        json.results.forEach((result: any) => {
+          if (!expectedCheckIds.has(result?.id)) return;
+          if (!['PASS', 'FAIL', 'N/A'].includes(result?.result)) {
+            throw new Error(`Validator returned an invalid result for ${result?.id || 'a check'}`);
+          }
+          returnedChecks.set(result.id, result);
+        });
+        const missingChecks = [...expectedCheckIds].filter(id => !returnedChecks.has(id));
+        if (missingChecks.length > 0) {
+          throw new Error(`Validator returned an incomplete live-script review (${missingChecks.length} checks missing)`);
+        }
         const resultsById: Record<string, { result: CheckResult; evidence: string; suggestedFix: string; scenesAffected?: number[] }> =
-          Object.fromEntries(json.results.map((r: any) => [r.id, r]));
+          Object.fromEntries(returnedChecks);
         setChecks((prev) =>
           prev.map((c) =>
             resultsById[c.id]
@@ -1003,6 +1082,7 @@ export default function Phase4() {
         );
         setValidatedReal(true);
         setValidatedSnapshot(requestSnapshot);
+        setValidationInfo({ revision: requestRevision, fingerprint: requestFingerprint });
         setAppliedFixes([]);
       })
       .catch((err) => {
@@ -1010,8 +1090,8 @@ export default function Phase4() {
         console.error('validate-screenplay failed:', err);
         setValidationError(
           err.message?.includes('fetch')
-            ? 'Cannot reach backend server. Showing validation for your screenplay.'
-            : `${err.message}. Showing validation for your screenplay.`
+            ? 'Cannot reach the validator. Previous results are hidden until this live script is validated.'
+            : `${err.message}. Previous results are hidden until this live script is validated.`
         );
       })
       .finally(() => {
@@ -1094,7 +1174,6 @@ export default function Phase4() {
     setOpenChangeScenes(previous => ({ ...previous, ...Object.fromEntries(option.changes.map(change => [change.sceneNum, true])) }));
     setFocusedChangeScene(option.changes[0].sceneNum);
     setAppliedFixes(previous => [...new Set([...previous, checkId])]);
-    setValidatedSnapshot(JSON.stringify(next));
     setChecks(previous => previous.map(item => item.id === checkId ? { ...item, result: 'PASS', evidence: `${option.label} rewrite applied directly to Scene ${option.changes.map(change => change.sceneNum).join(', ')}.`, suggestedFix: undefined, overridden: false } : item));
     setLatestFix(`${option.label} rewrite applied. The final screenplay and Phase 5 output are updated.`);
   }, [checks, scenes, commitScenes]);
@@ -1176,7 +1255,6 @@ export default function Phase4() {
     setOpenChangeScenes(previous => ({ ...previous, ...Object.fromEntries(Object.keys(changesByScene).map(sceneNum => [Number(sceneNum), true])) }));
     setFocusedChangeScene(affected[0].sceneNum);
     setAppliedFixes(prev => [...new Set([...prev, checkId])]);
-    setValidatedSnapshot(JSON.stringify(next));
     setChecks(prev => prev.map(item => item.id === checkId ? {
       ...item,
       result: 'PASS',
@@ -1291,7 +1369,6 @@ export default function Phase4() {
   }, [scenes]);
   void handleReValidate; // superseded by runRealValidation (real AI call), kept for reference
 
-  const [roles, setRoles] = useState<Record<string, RoleApproval>>({ ...INITIAL_ROLES });
   const [activeCategory, setActiveCategory] = useState<Category | 'All'>('All');
   const [activeResultFilter, setActiveResultFilter] = useState<'All' | 'PASS' | 'FAIL' | 'N/A'>('All');
   const [hoveredLocked, setHoveredLocked] = useState(false);
@@ -1374,7 +1451,25 @@ export default function Phase4() {
 
   const approvedRolesCount = useMemo(() => Object.values(roles).filter(r => r.status === 'Approved').length, [roles]);
   const allRolesApproved = approvedRolesCount === 4;
-  const exportUnlocked = verdict === 'SHIP' && allRolesApproved && !validating && !validationError;
+  // A verdict is actionable only when it came back successfully for the exact
+  // screenplay currently visible in the live editor.
+  const hasCurrentValidation = Boolean(
+    validatedReal &&
+    validationInfo &&
+    !validating &&
+    !validationError &&
+    validationInfo.revision === scriptRevisionRef.current &&
+    validatedSnapshot === JSON.stringify(scenes)
+  );
+  const exportUnlocked = hasCurrentValidation && verdict === 'SHIP' && allRolesApproved;
+  const displayedPassCount = hasCurrentValidation ? passCount : 0;
+  const displayedFailCount = hasCurrentValidation ? failCount : 0;
+  const displayedNaCount = hasCurrentValidation ? naCount : checks.length;
+  const displayedTotalRun = hasCurrentValidation ? totalRun : 0;
+  const displayedNps = hasCurrentValidation ? nps : 0;
+  const displayedCriticalCount = hasCurrentValidation ? criticalCount : 0;
+  const displayedMajorCount = hasCurrentValidation ? majorCount : 0;
+  const displayedMinorCount = hasCurrentValidation ? minorCount : 0;
 
   /* ── Render helpers ── */
   const getRoleFailingChecks = (role: string) => {
@@ -1385,6 +1480,20 @@ export default function Phase4() {
   };
 
   const getVerdictBanner = () => {
+    if (!hasCurrentValidation) {
+      const pending = validating;
+      return (
+        <div className="flex items-center gap-3 px-5 py-4 rounded-xl border border-accent-validation/30 bg-accent-validation/10">
+          <RefreshCw size={22} className={cn('text-accent-validation', pending && 'animate-spin')} />
+          <div>
+            <span className="text-base font-bold text-accent-validation">{pending ? 'VALIDATION IN PROGRESS' : 'VALIDATION REQUIRED'}</span>
+            <span className="text-sm text-text-secondary ml-2">
+              {pending ? 'Scoring the current live-script revision.' : 'Run validation for the current live script before approving or exporting.'}
+            </span>
+          </div>
+        </div>
+      );
+    }
     if (verdict === 'SHIP') {
       return (
         <div className="flex items-center gap-3 px-5 py-4 rounded-xl border" style={{ backgroundColor: 'rgba(34,197,94,0.08)', borderColor: 'rgba(34,197,94,0.25)' }}>
@@ -1439,7 +1548,7 @@ export default function Phase4() {
             {validationError}
           </div>
         )}
-        {validatedReal && !validating && (
+        {hasCurrentValidation && (
           <div className="mb-6 flex items-center gap-2 rounded-xl border border-success/40 bg-success/10 p-4 text-sm text-success">
             All checks below reflect the current working screenplay. Apply Fix updates it immediately.
           </div>
@@ -1462,7 +1571,9 @@ export default function Phase4() {
               PHASE 4
             </span>
             <span className="text-sm font-mono text-text-secondary">
-              {passCount} passed / {failCount} failed / {naCount} N/A &middot; NPS: {nps}/100
+              {hasCurrentValidation
+                ? `${displayedPassCount} passed / ${displayedFailCount} failed / ${displayedNaCount} N/A · NPS: ${displayedNps}/100`
+                : 'Awaiting validation for current live script'}
             </span>
           </div>
           <h1 className="text-3xl font-bold text-text-primary mb-2">Quality Validation</h1>
@@ -1486,7 +1597,7 @@ export default function Phase4() {
         >
           <AnimatePresence mode="wait">
             <motion.div
-              key={verdict}
+              key={hasCurrentValidation ? verdict : validating ? 'pending' : 'required'}
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.98 }}
@@ -1508,18 +1619,18 @@ export default function Phase4() {
           <Card phaseAccent={VIOLET} className="p-5">
             <div className="flex items-center gap-4">
               <div className="flex-shrink-0">
-                <NPSArc score={nps} />
+                <NPSArc score={displayedNps} />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-xs text-text-tertiary uppercase tracking-wider mb-0.5">Neural Prediction Score</p>
-                <p className="text-lg font-bold text-text-primary">{npsInterp}</p>
+                <p className="text-lg font-bold text-text-primary">{hasCurrentValidation ? npsInterp : 'Awaiting score'}</p>
                 <p className="text-xs text-text-secondary mt-1">
-                  Pass rate: {totalRun > 0 ? Math.round((passCount / totalRun) * 100) : 0}%
+                  Pass rate: {displayedTotalRun > 0 ? Math.round((displayedPassCount / displayedTotalRun) * 100) : 0}%
                 </p>
                 <div className="flex items-center gap-3 mt-2 text-xs flex-wrap">
-                  <span className="text-error font-medium">{criticalCount} Critical</span>
-                  <span className="text-warning font-medium">{majorCount} Major</span>
-                  <span className="text-sky-400 font-medium">{minorCount} Minor</span>
+                  <span className="text-error font-medium">{displayedCriticalCount} Critical</span>
+                  <span className="text-warning font-medium">{displayedMajorCount} Major</span>
+                  <span className="text-sky-400 font-medium">{displayedMinorCount} Minor</span>
                 </div>
               </div>
             </div>
@@ -1535,21 +1646,21 @@ export default function Phase4() {
               <div className="flex items-center gap-2 p-2 rounded-lg bg-success/5 border border-success/15">
                 <Check size={16} className="text-success" />
                 <div>
-                  <p className="text-lg font-bold text-success">{passCount}</p>
+                  <p className="text-lg font-bold text-success">{displayedPassCount}</p>
                   <p className="text-[10px] text-text-tertiary">Passed</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 p-2 rounded-lg bg-error/5 border border-error/15">
                 <X size={16} className="text-error" />
                 <div>
-                  <p className="text-lg font-bold text-error">{failCount}</p>
+                  <p className="text-lg font-bold text-error">{displayedFailCount}</p>
                   <p className="text-[10px] text-text-tertiary">Failed</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 p-2 rounded-lg bg-bg-quaternary border border-border-subtle">
                 <span className="text-lg text-text-tertiary">-</span>
                 <div>
-                  <p className="text-lg font-bold text-text-tertiary">{naCount}</p>
+                  <p className="text-lg font-bold text-text-tertiary">{displayedNaCount}</p>
                   <p className="text-[10px] text-text-tertiary">N/A</p>
                 </div>
               </div>
@@ -1812,15 +1923,21 @@ export default function Phase4() {
                   <Columns3 size={14} />
                   {showCompare ? 'Back to editor' : 'Compare original'}
                 </button>
-                <button disabled={validating} onClick={runRealValidation} className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold bg-accent-validation text-white disabled:opacity-50">
+                <button onClick={runRealValidation} className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold bg-accent-validation text-white hover:opacity-90">
                   <RefreshCw size={14} className={validating ? 'animate-spin' : ''} />
-                  {validating ? 'Validating...' : 'Re-Run Validation'}
+                  {validating ? 'Validate latest edit' : 'Re-Run Validation'}
                 </button>
               </div>
             </div>
             <p className="text-xs text-text-secondary mt-2">This is the script carried forward to Phase 5 output.</p>
-            <p role="status" className="text-xs mt-2 text-success">
-              {needsValidation ? 'Working script updated. Re-run Validation is optional.' : 'Current script validated.'}
+            <p role="status" className={cn('text-xs mt-2', hasCurrentValidation ? 'text-success' : validationError ? 'text-error' : 'text-warning')}>
+              {validating
+                ? 'Validating the current live-script revision…'
+                : validationError
+                  ? 'Validation did not complete. Re-run Validation for this live script.'
+                  : hasCurrentValidation && validationInfo
+                    ? `Validated live revision ${validationInfo.revision} · Script ID ${validationInfo.fingerprint}`
+                    : 'Working script changed. Re-run Validation to score this revision.'}
             </p>
             {latestFix && <p role="status" className="text-xs text-text-primary mt-3 p-2 rounded-md bg-accent-validation/10 border border-accent-validation/20">{latestFix}</p>}
           </div>
@@ -1974,7 +2091,11 @@ export default function Phase4() {
           >
             {!exportUnlocked && hoveredLocked && (
               <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-2 bg-bg-quaternary rounded-lg text-xs text-text-secondary whitespace-nowrap border border-border-medium shadow-lg z-10">
-                {verdict !== 'SHIP' ? `Verdict is ${verdict}. Fix failures first.` : `All 4 roles must approve. ${approvedRolesCount}/4 approved.`}
+                {!hasCurrentValidation
+                  ? 'Validate the current live script before approving or exporting.'
+                  : verdict !== 'SHIP'
+                    ? `Verdict is ${verdict}. Fix failures first.`
+                    : `All 4 roles must approve. ${approvedRolesCount}/4 approved.`}
               </div>
             )}
 
@@ -2007,7 +2128,11 @@ export default function Phase4() {
               )}
             >
               {exportUnlocked ? <Unlock size={16} /> : <Lock size={16} />}
-              {exportUnlocked ? 'Approve & Export to Phase 5' : `Locked - ${verdict}, ${approvedRolesCount}/4 roles`}
+              {exportUnlocked
+                ? 'Approve & Export to Phase 5'
+                : !hasCurrentValidation
+                  ? 'Locked - validation required'
+                  : `Locked - ${verdict}, ${approvedRolesCount}/4 roles`}
             </motion.button>
           </div>
         </motion.div>
