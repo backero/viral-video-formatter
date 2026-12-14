@@ -305,12 +305,12 @@ export default function Home() {
           <QuickActionCard
             icon={Plus} iconColor="#06D6A0"
             title="Create New Video Brief"
-            subtitle="Start Phase 1 — Input your research and topic"
+            subtitle="Start in the Research Lab, then move to Phase 1"
             gradient="linear-gradient(135deg, rgba(6, 214, 160, 0.08) 0%, rgba(6, 214, 160, 0.02) 100%)"
             borderColor="rgba(6, 214, 160, 0.2)"
             hoverBorderColor="rgba(6, 214, 160, 0.4)"
             shadowClass="rgba(6, 214, 160, 0.1)"
-            onClick={() => { resetData(); navigate('/phase/1'); }}
+            onClick={() => { resetData(); navigate('/phase/0'); }}
           />
           <QuickActionCard
             icon={FolderOpen} iconColor="#6366F1"
@@ -353,7 +353,7 @@ export default function Home() {
               <p className="text-text-secondary text-sm mb-1">No video briefs yet</p>
               <p className="text-text-tertiary text-xs mb-4">Create your first one to see it here.</p>
               <button
-                onClick={() => { resetData(); navigate('/phase/1'); }}
+                onClick={() => { resetData(); navigate('/phase/0'); }}
                 className="px-4 py-2 rounded-lg text-sm font-medium bg-accent-dashboard text-text-inverse hover:opacity-90 transition-opacity"
               >
                 Create New Video Brief

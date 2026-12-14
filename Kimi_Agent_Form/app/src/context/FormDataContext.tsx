@@ -23,6 +23,48 @@ export interface SceneBeat {
   editMarkers: { time: string; event: string }[];
 }
 
+export interface ResearchKeyword { term: string; source: string; variant: string }
+export interface ResearchPhrase { text: string; where: string }
+export interface ResearchReference { url: string; why: string }
+export interface ResearchLogRow { source: string; saw: string; phrase: string; emotion: string; idea: string }
+export interface OwnIdea { text: string; from: string; scores: boolean[] }
+export interface IdeaChallenge {
+  ideas: { index: number; questions: string[]; vague: string[]; evidence: string }[];
+  researchGaps: string[];
+  weakestIndex: number | null;
+  weakestReason: string;
+}
+
+export interface Phase7Log {
+  url: string;
+  publishedAt: string;
+  platform: string;
+  lengthSec: string;
+  views: string;
+  hold: string;
+  avgWatch: string;
+  shares: string;
+  saves: string;
+  searchPct: string;
+  baseline: string;
+  hookWorked: string;
+  dropoff: string;
+  whoCame: string;
+  worked: string;
+  failed: string;
+  variable: string;
+  nextTest: string;
+  lastTestResult: string;
+  loggedAt: number | null;
+}
+
+export const emptyPhase7 = (): Phase7Log => ({
+  url: '', publishedAt: '', platform: '', lengthSec: '',
+  views: '', hold: '', avgWatch: '', shares: '', saves: '', searchPct: '', baseline: '',
+  hookWorked: '', dropoff: '', whoCame: '', worked: '', failed: '',
+  variable: '', nextTest: '', lastTestResult: '', loggedAt: null,
+});
+
 export interface ScreenplayFix {
   checkId: string;
   field: string;
@@ -75,6 +117,19 @@ export interface FormData {
   phase2SelectedCombo: string | null;
   phase2CtaText: string;
   phase2Hooks: Record<string, { status: string; content: string; rating: string; visualQuality?: string }> | null;
+  // Phase 0 — Research Lab (research + own ideas before Phase 1)
+  p0Audience: string;
+  p0Mindset: string;
+  p0Intent: string;
+  p0Keywords: ResearchKeyword[];
+  p0Phrases: ResearchPhrase[];
+  p0References: ResearchReference[];
+  p0Log: ResearchLogRow[];
+  p0Ideas: OwnIdea[];
+  p0Challenge: IdeaChallenge | null;
+  p0Picked: number | null;
+  // Phase 7 — Learn (results and post-mortem after publishing)
+  p7: Phase7Log;
   // Set when this session was loaded from (or has been saved to) a share link —
   // lets "Save & Share" update that same link instead of minting a new one
   // every time, so collaborators editing from the shared link save back to it.
@@ -125,6 +180,17 @@ const defaultData: FormData = {
   phase2SelectedCombo: null,
   phase2CtaText: '',
   phase2Hooks: null,
+  p0Audience: '',
+  p0Mindset: '',
+  p0Intent: '',
+  p0Keywords: Array.from({ length: 3 }, () => ({ term: '', source: '', variant: '' })),
+  p0Phrases: Array.from({ length: 5 }, () => ({ text: '', where: '' })),
+  p0References: Array.from({ length: 3 }, () => ({ url: '', why: '' })),
+  p0Log: Array.from({ length: 10 }, () => ({ source: '', saw: '', phrase: '', emotion: '', idea: '' })),
+  p0Ideas: Array.from({ length: 10 }, () => ({ text: '', from: '', scores: [false, false, false, false, false] })),
+  p0Challenge: null,
+  p0Picked: null,
+  p7: emptyPhase7(),
   sharedContentId: null,
 };
 
@@ -154,7 +220,8 @@ export function FormDataProvider({ children }: { children: ReactNode }) {
   };
 
   const loadData = (fullData: FormData) => {
-    setData(fullData);
+    // Merge defaults so projects saved before new phases existed still have every field.
+    setData({ ...defaultData, ...fullData });
   };
 
   return (
