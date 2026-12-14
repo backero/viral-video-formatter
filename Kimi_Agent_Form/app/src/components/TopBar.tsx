@@ -4,12 +4,14 @@ import { PhaseProgress } from './PhaseProgress';
 
 const pageTitles: Record<string, string> = {
   '/': 'Dashboard',
+  '/phase/0': 'Phase 0: Research Lab',
   '/phase/1': 'Phase 1: Input',
   '/phase/2': 'Phase 2: Structure',
   '/phase/3': 'Phase 3: Execution',
   '/phase/4': 'Phase 4: Validation',
   '/phase/5': 'Phase 5: Output',
   '/phase/6': 'Phase 6: Node Editor',
+  '/phase/7': 'Phase 7: Learn',
 };
 
 const currentPhaseMap: Record<string, number> = {

@@ -11,6 +11,7 @@ dotenv.config();
 import { default as extractNuggets } from './api/extract-nuggets.js';
 import { default as generateScreenplay } from './api/generate-screenplay.js';
 import { default as validateScreenplay } from './api/validate-screenplay.js';
+import { default as challengeIdeas } from './api/challenge-ideas.js';
 
 // Mock request/response objects that work with our API handlers
 class MockRequest {
@@ -89,6 +90,30 @@ const server = http.createServer((req, res) => {
         res.end(JSON.stringify({ error: 'Invalid JSON' }));
       }
     });
+  } else if (pathname === '/api/challenge-ideas' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => (body += chunk));
+    req.on('end', () => {
+      try {
+        const data = JSON.parse(body);
+        const mockReq = new MockRequest(data);
+        const mockRes = new MockResponse(({ statusCode, body, headers }) => {
+          res.writeHead(statusCode, headers);
+          res.end(body);
+        });
+        try {
+          challengeIdeas(mockReq, mockRes);
+        } catch (handlerErr) {
+          console.error('challenge-ideas handler error:', handlerErr);
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Server error', details: handlerErr.message }));
+        }
+      } catch (err) {
+        console.error('Parse error:', err);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      }
+    });
   } else if (pathname === '/api/generate-screenplay' && req.method === 'POST') {
     let body = '';
     req.on('data', chunk => (body += chunk));
@@ -148,6 +173,7 @@ server.listen(PORT, () => {
   console.log(`🚀 Development API server running on http://localhost:${PORT}`);
   console.log(`Available endpoints:`);
   console.log(`  POST /api/extract-nuggets`);
+  console.log(`  POST /api/challenge-ideas`);
   console.log(`  POST /api/generate-screenplay`);
   console.log(`  POST /api/validate-screenplay`);
 });

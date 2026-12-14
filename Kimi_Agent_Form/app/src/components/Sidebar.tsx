@@ -3,25 +3,33 @@ import { useLocation, useNavigate } from 'react-router';
 import { motion } from 'framer-motion';
 import { Film, LayoutDashboard, ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useFormData } from '@/context/FormDataContext';
+import { researchProgress } from '@/lib/researchLab';
+import { isLogged } from '@/lib/learnLoop';
 
 const phaseColors: Record<string, string> = {
   '/': '#6366F1',
+  '/phase/0': '#EC4899',
   '/phase/1': '#06D6A0',
   '/phase/2': '#F59E0B',
   '/phase/3': '#EF4444',
   '/phase/4': '#8B5CF6',
   '/phase/5': '#0EA5E9',
   '/phase/6': '#F59E0B',
+  '/phase/7': '#84CC16',
 };
 
-const navItems = [
+// phase: status key. Dashboard uses 0, Research Lab uses -1 (badge shows 0).
+const navItems: { path: string; label: string; icon?: typeof LayoutDashboard; phase: number; badge?: string }[] = [
   { path: '/', label: 'Dashboard', icon: LayoutDashboard, phase: 0 },
+  { path: '/phase/0', label: 'Phase 0: Research Lab', phase: -1, badge: '0' },
   { path: '/phase/1', label: 'Phase 1: Input', phase: 1 },
   { path: '/phase/2', label: 'Phase 2: Structure', phase: 2 },
   { path: '/phase/3', label: 'Phase 3: Execution', phase: 3 },
   { path: '/phase/4', label: 'Phase 4: Validation', phase: 4 },
   { path: '/phase/5', label: 'Phase 5: Output', phase: 5 },
   { path: '/phase/6', label: 'Phase 6: Node Editor', phase: 6 },
+  { path: '/phase/7', label: 'Phase 7: Learn', phase: 7 },
 ];
 
 // Sample status for demo
@@ -39,10 +47,22 @@ export function Sidebar() {
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
 
+  const { data } = useFormData();
+  const research = researchProgress(data);
+
   const currentPath = location.pathname;
   const accentColor = phaseColors[currentPath] || '#6366F1';
 
   const getStatusDot = (phase: number) => {
+    if (phase === -1) {
+      if (research.complete) return { color: '#22C55E', label: 'Completed' };
+      if (research.started) return { color: '#EC4899', label: 'In Progress' };
+      return { color: '#5C6370', label: 'Not Started' };
+    }
+    if (phase === 7) {
+      if (isLogged(data.p7)) return { color: '#22C55E', label: 'Completed' };
+      return { color: '#5C6370', label: 'Not Started' };
+    }
     const status = phaseStatus[phase];
     if (status === 'completed') return { color: '#22C55E', label: 'Completed' };
     if (status === 'in-progress') return { color: phaseColors[`/phase/${phase}`] || '#6366F1', label: 'In Progress' };
@@ -116,7 +136,7 @@ export function Sidebar() {
                       )}
                       style={{ backgroundColor: isActive ? itemColor : '#252932' }}
                     >
-                      {item.phase}
+                      {item.badge ?? item.phase}
                     </span>
                   )}
 

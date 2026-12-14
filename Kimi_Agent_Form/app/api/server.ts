@@ -2,6 +2,7 @@ import express from 'express';
 import extractNuggets from './extract-nuggets.js';
 import generateScreenplay from './generate-screenplay.js';
 import validateScreenplay from './validate-screenplay.js';
+import challengeIdeas from './challenge-ideas.js';
 import saveContent from './save-content.js';
 import getContent from './content/[contentId].js';
 
@@ -12,6 +13,10 @@ app.use(express.json());
 
 app.post('/api/extract-nuggets', async (req, res) => {
   await extractNuggets(req, res);
+});
+
+app.post('/api/challenge-ideas', async (req, res) => {
+  await challengeIdeas(req, res);
 });
 
 app.post('/api/generate-screenplay', async (req, res) => {
